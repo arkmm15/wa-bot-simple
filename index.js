@@ -1,63 +1,57 @@
 const {
   default: makeWASocket,
-  useSingleFileAuthState,
-  fetchLatestBaileysVersion
+  useMultiFileAuthState,
+  fetchLatestBaileysVersion,
+  DisconnectReason
 } = require('@adiwajshing/baileys');
 const P = require('pino');
 
-const authFile = './auth_info.json';
-const { state, saveState } = useSingleFileAuthState(authFile);
-
 async function startBot() {
+  // gunakan MultiFileAuth agar lebih stabil
+  const { state, saveCreds } = await useMultiFileAuthState('session');
   const { version } = await fetchLatestBaileysVersion();
 
   const sock = makeWASocket({
-    logger: P({ level: 'info' }),
-    printQRInTerminal: true, // tampilkan QR di terminal
+    version,
+    logger: P({ level: 'silent' }),
+    printQRInTerminal: true, // QR muncul di terminal
     auth: state,
-    version
+    browser: ['TermuxBot', 'Chrome', '20.0']
   });
 
-  sock.ev.on('creds.update', saveState);
+  // simpan sesi saat update
+  sock.ev.on('creds.update', saveCreds);
 
+  // handle koneksi
   sock.ev.on('connection.update', async (update) => {
-    const { connection } = update;
+    const { connection, lastDisconnect } = update;
     if (connection === 'open') {
-      console.log('✅ Bot terhubung ke WhatsApp!');
+      console.log('✅ Bot berhasil konek ke WhatsApp!');
     } else if (connection === 'close') {
-      console.log('❌ Koneksi terputus. Bot akan mencoba ulang...');
+      const reason = lastDisconnect?.error?.output?.statusCode;
+      console.log('❌ Koneksi terputus:', reason);
       startBot();
     }
   });
 
-  // contoh: generate pairing code
-  // nomor WA target HARUS ditulis dengan kode negara (misalnya: 628xxxxxxx untuk Indonesia)
-  // aktifkan hanya sekali saat perlu pairing
-  const nomor = '6281234567890'; // ubah ke nomor kamu
+  // Pairing Code (aktifkan jika mau login dengan kode, bukan QR)
   if (!sock.authState.creds.registered) {
+    const nomor = '6281234567890'; // ubah ke nomor kamu
     try {
       const pairingCode = await sock.requestPairingCode(nomor);
-      console.log('🔑 Pairing Code:', pairingCode);
-      console.log('👉 Buka WhatsApp > Linked Devices > Masukkan kode ini');
+      console.log('🔑 Pairing Code untuk', nomor, ':', pairingCode);
+      console.log('👉 Buka WhatsApp > Linked Devices > Pair with Code');
     } catch (err) {
       console.error('Gagal membuat pairing code:', err);
     }
   }
 
   // handler pesan masuk
-  sock.ev.on('messages.upsert', async (m) => {
-    const msg = m.messages[0];
+  sock.ev.on('messages.upsert', async ({ messages }) => {
+    const msg = messages[0];
     if (!msg.message || msg.key.fromMe) return;
 
     const sender = msg.key.remoteJid;
-    const text = msg.message.conversation || msg.message.extendedTextMessage?.text || '';
-
-    if (text.toLowerCase() === 'ping') {
-      await sock.sendMessage(sender, { text: 'Pong 🏓' });
-    }
-  });
-
-  return sock;
-}
-
-startBot().catch(err => console.error('Bot error:', err));
+    const text =
+      msg.message.conversation ||
+      msg.message
